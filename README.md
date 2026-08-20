@@ -24,9 +24,9 @@ Control Center / Now Playing menu-bar widget control play/pause, and
 next/previous track map to the shuffled playlist.
 
 In-TUI controls (vim-friendly): `space` play/pause · `l`/`n` next · `h`/`b` prev ·
-`s` stop · `esc` back to menu (music keeps playing) · `d` detach (quit TUI,
-music keeps playing) · `q` quit TUI and stop music.
-Re-running the routine while music is playing reattaches to the running mpv.
+`s` stop · `esc` back to menu (music keeps playing) · `q` quit.
+Closing the TUI — `q`, ctrl+c, or the terminal going away — stops the music;
+mpv runs as a child in gm's process group.
 
 ## Gotcha: yt-dlp must be current
 

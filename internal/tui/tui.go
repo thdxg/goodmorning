@@ -211,8 +211,6 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "q", "ctrl+c":
 			stopMusic(m.client)
 			return m, tea.Quit
-		case "d": // detach: quit TUI, leave any music playing
-			return m, tea.Quit
 		case "up", "k":
 			if m.cursor > 0 {
 				m.cursor--
@@ -235,9 +233,6 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch key {
 		case "q", "ctrl+c":
 			stopMusic(m.client)
-			return m, tea.Quit
-		case "d": // detach: quit TUI, music keeps playing
-			m.client.Close()
 			return m, tea.Quit
 		case "esc":
 			m.client.Close()
@@ -269,17 +264,13 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 // stopMusic shuts down the gm-started mpv, reconnecting if the TUI is not
-// currently attached (e.g. the user detached to the menu earlier).
+// currently attached (e.g. the user went back to the menu earlier).
 func stopMusic(client *music.Client) {
 	if client != nil {
 		_ = client.Quit()
 		return
 	}
-	if music.Running() {
-		if c, err := music.Connect(time.Second); err == nil {
-			_ = c.Quit()
-		}
-	}
+	music.StopAny()
 }
 
 // --- view ---
@@ -328,7 +319,7 @@ func (m Model) View() string {
 		if m.duration > 0 {
 			b.WriteString("  " + dimStyle.Render(fmt.Sprintf("%s / %s", fmtDur(m.timePos), fmtDur(m.duration))) + "\n")
 		}
-		b.WriteString("\n" + dimStyle.Render("space play/pause · l next · h prev · s stop · esc menu · d detach (keep playing) · q quit"))
+		b.WriteString("\n" + dimStyle.Render("space play/pause · l next · h prev · s stop · esc menu · q quit"))
 	}
 	return b.String() + "\n"
 }
