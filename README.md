@@ -14,9 +14,24 @@ Requires `mpv` and `yt-dlp` on PATH (`brew install mpv` + `uv tool install yt-dl
 
 ### Study music
 
-Shuffles the full video list of [@safeplaceinhere](https://www.youtube.com/@safeplaceinhere/videos)
-and streams audio-only via mpv — nothing is downloaded; yt-dlp only resolves
-stream URLs and the channel's track list (cached 24h in `~/Library/Caches/gm/`).
+Shuffles the merged video lists of the channels configured in
+`~/.config/goodmorning/config.yaml` (created with a default on first run):
+
+```yaml
+music:
+  channels:
+    - https://www.youtube.com/@safeplaceinhere
+    - "@AnotherChannel"   # bare handles work too
+```
+
+Audio streams via mpv — nothing is downloaded; yt-dlp only resolves stream
+URLs and each channel's track list (cached 24h per channel in
+`~/Library/Caches/gm/`; new channels fetch in parallel, stale ones refresh in
+the background).
+
+Instances share state: every `gm` talks to the same mpv socket, so a second
+`gm` in another tab attaches to the live player automatically and mirrors
+play/pause/track changes instantly.
 
 **Native macOS controls work**: mpv registers with the MediaPlayer framework
 (`--input-media-keys` is on by default), so keyboard media keys and the

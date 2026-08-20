@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"goodmorning/internal/config"
 	"goodmorning/internal/music"
 )
 
@@ -27,8 +28,28 @@ type routine struct {
 	desc string
 }
 
-var routines = []routine{
-	{name: "Study music", desc: "Shuffle tracks from @safeplaceinhere (streams via mpv)"},
+// musicDesc summarizes the configured channels for the menu line.
+func musicDesc() string {
+	cfg, err := config.Load()
+	if err != nil {
+		return "Shuffle tracks from configured channels (streams via mpv)"
+	}
+	var handles []string
+	for _, c := range cfg.Music.Channels {
+		h := c
+		if i := strings.Index(c, "@"); i >= 0 {
+			h = c[i:]
+			if j := strings.Index(h, "/"); j >= 0 {
+				h = h[:j]
+			}
+		}
+		handles = append(handles, h)
+	}
+	s := "Shuffle " + strings.Join(handles, ", ")
+	if len(s) > 64 {
+		s = s[:61] + "…"
+	}
+	return s + " (streams via mpv)"
 }
 
 var (
@@ -43,11 +64,12 @@ var (
 
 // Model is the top-level bubbletea model.
 type Model struct {
-	screen  screen
-	cursor  int
-	status  string
-	err     error
-	loading string
+	screen   screen
+	cursor   int
+	status   string
+	err      error
+	loading  string
+	routines []routine
 
 	client   *music.Client
 	title    string
@@ -61,11 +83,27 @@ type Model struct {
 
 // New returns the initial model.
 func New() Model {
-	return Model{screen: screenMenu}
+	return Model{
+		screen:   screenMenu,
+		routines: []routine{{name: "Study music", desc: musicDesc()}},
+	}
 }
 
-// Init implements tea.Model.
-func (m Model) Init() tea.Cmd { return nil }
+// Init implements tea.Model. If music is already playing (started by another
+// gm instance), attach to it immediately so every instance shows the same
+// state.
+func (m Model) Init() tea.Cmd {
+	return func() tea.Msg {
+		if !music.Running() {
+			return nil
+		}
+		client, err := music.Connect(2 * time.Second)
+		if err != nil {
+			return nil // fall back to the menu
+		}
+		return playerReadyMsg{client}
+	}
+}
 
 // --- messages ---
 
@@ -87,15 +125,13 @@ func startRoutine() tea.Cmd {
 			}
 			return playerReadyMsg{client}
 		}
-		tracks, fresh := music.LoadCached()
-		if tracks == nil {
-			var err error
-			tracks, err = music.FetchTracks()
-			if err != nil {
-				return playerErrMsg{err}
-			}
-		} else if !fresh {
-			go music.FetchTracks() // refresh cache for next launch
+		cfg, err := config.Load()
+		if err != nil {
+			return playerErrMsg{err}
+		}
+		tracks, err := music.TracksFor(cfg.Music.Channels)
+		if err != nil {
+			return playerErrMsg{err}
 		}
 		if err := music.StartPlayer(music.Shuffle(tracks)); err != nil {
 			return playerErrMsg{err}
@@ -224,7 +260,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.cursor--
 			}
 		case "down", "j":
-			if m.cursor < len(routines)-1 {
+			if m.cursor < len(m.routines)-1 {
 				m.cursor++
 			}
 		case "enter", "l":
@@ -290,7 +326,7 @@ func (m Model) View() string {
 
 	switch m.screen {
 	case screenMenu:
-		for i, r := range routines {
+		for i, r := range m.routines {
 			cursor := "  "
 			line := fmt.Sprintf("%s  %s", r.name, dimStyle.Render(r.desc))
 			if i == m.cursor {
