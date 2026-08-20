@@ -12,7 +12,7 @@ Requires `mpv` and `yt-dlp` on PATH (`brew install mpv` + `uv tool install yt-dl
 
 ## Routines
 
-### Study music
+### Music
 
 Shuffles the merged video lists of the channels configured in
 `~/.config/goodmorning/config.yaml` (created with a default on first run):

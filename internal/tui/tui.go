@@ -25,31 +25,6 @@ const (
 
 type routine struct {
 	name string
-	desc string
-}
-
-// musicDesc summarizes the configured channels for the menu line.
-func musicDesc() string {
-	cfg, err := config.Load()
-	if err != nil {
-		return "Shuffle tracks from configured channels (streams via mpv)"
-	}
-	var handles []string
-	for _, c := range cfg.Music.Channels {
-		h := c
-		if i := strings.Index(c, "@"); i >= 0 {
-			h = c[i:]
-			if j := strings.Index(h, "/"); j >= 0 {
-				h = h[:j]
-			}
-		}
-		handles = append(handles, h)
-	}
-	s := "Shuffle " + strings.Join(handles, ", ")
-	if len(s) > 64 {
-		s = s[:61] + "…"
-	}
-	return s + " (streams via mpv)"
 }
 
 var (
@@ -85,7 +60,7 @@ type Model struct {
 func New() Model {
 	return Model{
 		screen:   screenMenu,
-		routines: []routine{{name: "Study music", desc: musicDesc()}},
+		routines: []routine{{name: "Music"}},
 	}
 }
 
@@ -265,7 +240,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		case "enter", "l":
 			m.screen = screenLoading
-			m.loading = "Starting study music…"
+			m.loading = "Starting music…"
 			m.status = ""
 			m.err = nil
 			return m, startRoutine()
@@ -328,10 +303,10 @@ func (m Model) View() string {
 	case screenMenu:
 		for i, r := range m.routines {
 			cursor := "  "
-			line := fmt.Sprintf("%s  %s", r.name, dimStyle.Render(r.desc))
+			line := r.name
 			if i == m.cursor {
 				cursor = selectedStyle.Render("▸ ")
-				line = selectedStyle.Render(r.name) + "  " + dimStyle.Render(r.desc)
+				line = selectedStyle.Render(r.name)
 			}
 			b.WriteString(cursor + line + "\n")
 		}
