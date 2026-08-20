@@ -45,6 +45,7 @@ type Model struct {
 	err      error
 	loading  string
 	routines []routine
+	quitting bool
 
 	client   *music.Client
 	title    string
@@ -169,6 +170,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, waitForEvent(m.client)
 
 	case mpvGoneMsg:
+		if m.quitting { // we closed the connection ourselves on quit
+			return m, nil
+		}
 		m.client = nil
 		m.screen = screenMenu
 		m.status = "Playback finished."
@@ -228,7 +232,6 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.screen == screenMenu {
 		switch key {
 		case "q", "ctrl+c":
-			stopMusic(m.client)
 			return m, tea.Quit
 		case "up", "k":
 			if m.cursor > 0 {
@@ -251,8 +254,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.screen == screenPlayer && m.client != nil {
 		switch key {
 		case "q", "ctrl+c":
-			stopMusic(m.client)
-			return m, tea.Quit
+			m.quitting = true
+			m.client.Close()
+			return m, tea.Quit // music keeps playing; rerun gm to reattach
 		case "esc":
 			m.client.Close()
 			m.client = nil
@@ -276,20 +280,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if key == "ctrl+c" {
-		stopMusic(m.client)
 		return m, tea.Quit
 	}
 	return m, nil
-}
-
-// stopMusic shuts down the gm-started mpv, reconnecting if the TUI is not
-// currently attached (e.g. the user went back to the menu earlier).
-func stopMusic(client *music.Client) {
-	if client != nil {
-		_ = client.Quit()
-		return
-	}
-	music.StopAny()
 }
 
 // --- view ---
@@ -340,7 +333,7 @@ func (m Model) View() string {
 		if m.duration > 0 {
 			b.WriteString("  " + dimStyle.Render(fmt.Sprintf("%s / %s", fmtDur(m.timePos), fmtDur(m.duration))) + "\n")
 		}
-		b.WriteString("\n" + dimStyle.Render("space play/pause · l next · h prev · s stop · esc menu · q quit"))
+		b.WriteString("\n" + dimStyle.Render("space play/pause · l next · h prev · s stop · esc menu · q quit (keeps playing)"))
 	}
 	return b.String() + "\n"
 }

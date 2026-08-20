@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -22,11 +23,12 @@ func SocketPath() (string, error) {
 	return filepath.Join(dir, "mpv.sock"), nil
 }
 
-// StartPlayer launches an mpv child process playing the given tracks as an
+// StartPlayer launches a detached mpv process playing the given tracks as an
 // audio-only playlist. mpv streams from YouTube via yt-dlp — nothing is
 // downloaded. macOS media keys / Now Playing work out of the box
-// (--input-media-keys defaults to yes). mpv shares gm's process group, so it
-// stops when the TUI's terminal session goes away.
+// (--input-media-keys defaults to yes). mpv runs in its own session so music
+// keeps playing after the TUI exits; any later gm reattaches via the socket,
+// and 's' in the player stops it.
 func StartPlayer(tracks []Track) error {
 	sock, err := SocketPath()
 	if err != nil {
@@ -57,6 +59,7 @@ func StartPlayer(tracks []Track) error {
 		args = append(args, "--script-opts=ytdl_hook-ytdl_path="+ytdlp)
 	}
 	cmd := exec.Command("mpv", args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // survive TUI exit
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -116,16 +119,6 @@ func Connect(timeout time.Duration) (*Client, error) {
 	}
 	go c.readLoop()
 	return c, nil
-}
-
-// StopAny quits any reachable gm-started mpv instance.
-func StopAny() {
-	if !Running() {
-		return
-	}
-	if c, err := Connect(time.Second); err == nil {
-		_ = c.Quit()
-	}
 }
 
 // Running reports whether an mpv instance is reachable on the socket.
