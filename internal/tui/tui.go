@@ -52,7 +52,8 @@ type Model struct {
 	client   *music.Client
 	title    string
 	paused   bool
-	pos      int // 0-based playlist position
+	coreIdle bool // true while mpv is loading/buffering rather than playing
+	pos      int  // 0-based playlist position
 	count    int
 	timePos  float64
 	duration float64
@@ -142,7 +143,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.client = msg.client
 		m.screen = screenPlayer
 		m.err = nil
-		for _, p := range []string{"media-title", "pause", "playlist-pos", "playlist-count"} {
+		for _, p := range []string{"media-title", "pause", "core-idle", "playlist-pos", "playlist-count"} {
 			_ = m.client.ObserveProperty(p)
 		}
 		return m, tea.Batch(waitForEvent(m.client), tick(), fetchTimePos(m.client))
@@ -190,10 +191,17 @@ func (m *Model) applyEvent(ev music.IPCEvent) {
 		if unmarshal(ev.Data, &b) {
 			m.paused = b
 		}
+	case "core-idle":
+		var b bool
+		if unmarshal(ev.Data, &b) {
+			m.coreIdle = b
+		}
 	case "playlist-pos":
 		var n int
 		if unmarshal(ev.Data, &n) {
 			m.pos = n
+			// stale progress from the previous track shouldn't linger
+			m.timePos, m.duration = 0, 0
 		}
 	case "playlist-count":
 		var n int
@@ -307,6 +315,8 @@ func (m Model) View() string {
 		state := playingStyle.Render("▶ playing")
 		if m.paused {
 			state = pausedStyle.Render("⏸ paused")
+		} else if m.coreIdle {
+			state = pausedStyle.Render("◌ loading…")
 		}
 		title := m.title
 		if title == "" {
