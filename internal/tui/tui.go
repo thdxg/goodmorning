@@ -5,6 +5,7 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"image"
 	"strings"
 	"time"
 
@@ -46,6 +47,8 @@ type Model struct {
 	loading  string
 	routines []routine
 	quitting bool
+	width    int
+	height   int
 
 	client   *music.Client
 	title    string
@@ -55,6 +58,13 @@ type Model struct {
 	count    int
 	timePos  float64
 	duration float64
+
+	caps     termCaps    // what the terminal can draw, probed once at startup
+	thumbOn  bool        // cover art enabled (toggled with "t")
+	thumbID  string      // video ID of the playing track
+	thumbImg image.Image // cover for thumbID, once fetched
+	thumbPNG string      // on-disk PNG of thumbImg, when one could be written
+	thumbArt string      // rendered art, cached until track/size/toggle change
 }
 
 // New returns the initial model.
@@ -62,6 +72,8 @@ func New() Model {
 	return Model{
 		screen:   screenMenu,
 		routines: []routine{{name: "Music"}},
+		thumbOn:  true,
+		caps:     probeTerm(),
 	}
 }
 
@@ -89,6 +101,11 @@ type mpvEventMsg music.IPCEvent
 type mpvGoneMsg struct{}
 type tickMsg time.Time
 type timePosMsg struct{ pos, dur float64 }
+type thumbMsg struct {
+	id   string
+	img  image.Image
+	file string // PNG copy on disk, for terminals that can load it themselves
+}
 
 // --- commands ---
 
@@ -143,6 +160,22 @@ func fetchTimePos(c *music.Client) tea.Cmd {
 	}
 }
 
+// fetchThumb downloads (or reads from cache) a track's cover art. A failure
+// just means no art — not worth surfacing as an error in the player.
+func fetchThumb(id string) tea.Cmd {
+	return func() tea.Msg {
+		img, err := music.Thumbnail(id)
+		if err != nil {
+			return thumbMsg{id: id}
+		}
+		file, err := music.ThumbnailPNG(id, img)
+		if err != nil {
+			file = "" // no disk copy; the pixels can still go inline
+		}
+		return thumbMsg{id: id, img: img, file: file}
+	}
+}
+
 // --- update ---
 
 // Update implements tea.Model.
@@ -155,7 +188,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.client = msg.client
 		m.screen = screenPlayer
 		m.err = nil
-		for _, p := range []string{"media-title", "pause", "core-idle", "playlist-pos", "playlist-count"} {
+		for _, p := range []string{"media-title", "pause", "core-idle", "playlist-pos", "playlist-count", "path"} {
 			_ = m.client.ObserveProperty(p)
 		}
 		return m, tea.Batch(waitForEvent(m.client), tick(), fetchTimePos(m.client))
@@ -166,8 +199,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case mpvEventMsg:
-		m.applyEvent(music.IPCEvent(msg))
-		return m, waitForEvent(m.client)
+		cmd := m.applyEvent(music.IPCEvent(msg))
+		return m, tea.Batch(cmd, waitForEvent(m.client))
 
 	case mpvGoneMsg:
 		if m.quitting { // we closed the connection ourselves on quit
@@ -187,13 +220,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case timePosMsg:
 		m.timePos, m.duration = msg.pos, msg.dur
 		return m, nil
+
+	case thumbMsg:
+		if msg.id == m.thumbID && msg.img != nil {
+			m.thumbImg, m.thumbPNG = msg.img, msg.file
+			m.renderThumb()
+		}
+		return m, nil
+
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		m.renderThumb()
+		return m, nil
 	}
 	return m, nil
 }
 
-func (m *Model) applyEvent(ev music.IPCEvent) {
+func (m *Model) applyEvent(ev music.IPCEvent) tea.Cmd {
 	if ev.Event != "property-change" {
-		return
+		return nil
 	}
 	switch ev.Name {
 	case "media-title":
@@ -223,7 +268,71 @@ func (m *Model) applyEvent(ev music.IPCEvent) {
 		if unmarshal(ev.Data, &n) {
 			m.count = n
 		}
+	case "path":
+		var s string
+		if unmarshal(ev.Data, &s) {
+			if id := music.VideoID(s); id != m.thumbID {
+				m.thumbID = id
+				m.thumbImg, m.thumbPNG, m.thumbArt = nil, "", ""
+				if id != "" && m.thumbOn {
+					return fetchThumb(id)
+				}
+			}
+		}
 	}
+	return nil
+}
+
+// cellAspect returns the pixel size of a character cell, falling back to the
+// usual "twice as tall as it is wide" when the terminal wouldn't say. It is
+// also what the half-block fallback assumes, since stacking two pixels per cell
+// makes each of them square.
+func (m Model) cellAspect() (w, h int) {
+	if m.caps.cellW > 0 && m.caps.cellH > 0 {
+		return m.caps.cellW, m.caps.cellH
+	}
+	return 1, 2
+}
+
+// maxThumbCols caps how wide the cover gets. Left to fill the window it would
+// swallow a large terminal whole, so it stays a thumbnail — flush to the left
+// edge, with no gutter, and the rest of the row simply left empty.
+const maxThumbCols = 48
+
+// thumbSize picks the cover art's size in cells for a 16:9 image, or 0,0 when
+// the window can't spare the room.
+func (m Model) thumbSize() (cols, rows int) {
+	w, h := m.width, m.height
+	if w == 0 || h == 0 {
+		w, h = 80, 24 // no WindowSizeMsg yet
+	}
+	cw, ch := m.cellAspect()
+	cols = min(maxThumbCols, w)
+	rows = max(1, cols*9*cw/(16*ch))
+	if maxRows := h - 10; rows > maxRows { // leave room for the rest of the screen
+		rows = maxRows
+		cols = max(1, rows*16*ch/(9*cw))
+	}
+	if cols < 16 || rows < 4 {
+		return 0, 0
+	}
+	return cols, rows
+}
+
+// renderThumb recomputes the cached art. It is cached on the model because the
+// art only changes on a new track, a resize or a toggle — not on every
+// one-second progress tick.
+func (m *Model) renderThumb() {
+	m.thumbArt = ""
+	if !m.thumbOn || m.thumbImg == nil {
+		return
+	}
+	cols, rows := m.thumbSize()
+	if m.caps.kittyGraphics {
+		m.thumbArt = kittyArt(m.thumbImg, m.thumbPNG, cols, rows)
+		return
+	}
+	m.thumbArt = halfBlockArt(m.thumbImg, cols, rows)
 }
 
 func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -269,6 +378,13 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			_ = m.client.Next()
 		case "b", "h", "left":
 			_ = m.client.Prev()
+		case "t":
+			m.thumbOn = !m.thumbOn
+			m.renderThumb()
+			if m.thumbOn && m.thumbImg == nil && m.thumbID != "" {
+				return m, fetchThumb(m.thumbID)
+			}
+			return m, nil
 		case "s":
 			_ = m.client.Quit()
 			m.client = nil
@@ -329,11 +445,15 @@ func (m Model) View() string {
 			title = trackStyle.Render(title)
 		}
 		b.WriteString(state + "  " + dimStyle.Render(fmt.Sprintf("track %d/%d", m.pos+1, m.count)) + "\n\n")
+		if m.thumbArt != "" {
+			// Full-bleed: no indent, so the cover meets both edges.
+			b.WriteString(m.thumbArt + "\n\n")
+		}
 		b.WriteString("  " + title + "\n")
 		if m.duration > 0 {
 			b.WriteString("  " + dimStyle.Render(fmt.Sprintf("%s / %s", fmtDur(m.timePos), fmtDur(m.duration))) + "\n")
 		}
-		b.WriteString("\n" + dimStyle.Render("space play/pause · l next · h prev · s stop · esc menu · q quit (keeps playing)"))
+		b.WriteString("\n" + dimStyle.Render("space play/pause · l next · h prev · t art · s stop · esc menu · q quit"))
 	}
 	return b.String() + "\n"
 }

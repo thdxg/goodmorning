@@ -38,8 +38,26 @@ play/pause/track changes instantly.
 Control Center / Now Playing menu-bar widget control play/pause, and
 next/previous track map to the shuffled playlist.
 
+**Cover art**: the player shows the current video's thumbnail, flush to the
+left edge, and `t` toggles it. On a terminal that speaks the [kitty graphics
+protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) (kitty, Ghostty,
+WezTerm…) it is a real image; anywhere else it degrades to Unicode half-block
+art, and to nothing at all on a terminal without color.
+
+gm asks the terminal what it can do at startup rather than guessing from
+`$TERM` — a graphics query plus a cell-size query, both terminated by a Device
+Attributes request so a terminal that ignores them still answers. The reported
+cell size is what keeps the 16:9 aspect honest; the 1:2 fallback is only a
+guess. `GM_NO_GRAPHICS=1` forces the half-block path.
+
+Thumbnails are cached in `~/Library/Caches/gm/thumbs/`. The image is handed to
+the terminal by *path*, not pasted into the escape sequence, which keeps a
+couple of hundred KB of base64 out of the input stream on every repaint (over
+SSH, where the terminal can't see local files, it falls back to sending the
+pixels inline).
+
 In-TUI controls (vim-friendly): `space` play/pause · `l`/`n` next · `h`/`b` prev ·
-`s` stop · `esc` back to menu · `q` quit.
+`t` cover art · `s` stop · `esc` back to menu · `q` quit.
 Quitting the TUI leaves the music playing: mpv stays behind as a detached
 background process, still controllable via media keys / Now Playing. Re-running
 `gm` reattaches to it automatically; `s` in the player stops it for real.
@@ -56,5 +74,7 @@ If streaming ever 403s again, upgrade yt-dlp first.
 ## Layout
 
 - `cmd/gm` — entry point
-- `internal/tui` — bubbletea UI (menu + player screens)
-- `internal/music` — yt-dlp channel fetch/cache, mpv launcher, JSON IPC client
+- `internal/tui` — bubbletea UI (menu + player screens), terminal capability
+  probe, kitty-graphics and half-block cover rendering
+- `internal/music` — yt-dlp channel fetch/cache, mpv launcher, JSON IPC client,
+  thumbnail fetch/cache
